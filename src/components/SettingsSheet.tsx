@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { fetchModels } from '../lib/api'
+import { fetchModels, probeConnection } from '../lib/api'
 import { DEFAULT_SYSTEM } from '../lib/storage'
 import type { ModelInfo, Settings } from '../lib/types'
 
@@ -32,11 +32,12 @@ export function SettingsSheet({ open, onOpenChange, settings, models, onSave }: 
 
   const runTest = async () => {
     setTest({ status: 'loading' })
+    const probe = await probeConnection(draft.apiBase).catch(() => 'probe failed')
     try {
       const { models: found } = await fetchModels(draft.apiBase)
-      setTest({ status: 'ok', detail: `${found.length} models available` })
+      setTest({ status: 'ok', detail: `Models: ${found.length}\n${probe}` })
     } catch (err) {
-      setTest({ status: 'error', detail: (err as Error).message })
+      setTest({ status: 'error', detail: `${(err as Error).message}\n${probe}` })
     }
   }
 
@@ -96,23 +97,65 @@ export function SettingsSheet({ open, onOpenChange, settings, models, onSave }: 
             <p className="text-[11.5px] text-muted-foreground">
               Where the AI backend lives. Leave blank when using the web app.
             </p>
-            <div className="flex items-center gap-2 pt-1">
+            <div className="space-y-2 pt-1">
               <Button type="button" variant="outline" size="sm" onClick={runTest} disabled={test.status === 'loading'}>
                 {test.status === 'loading' ? <Loader2 className="size-3.5 animate-spin" /> : null}
                 Test connection
               </Button>
               {test.status === 'ok' ? (
-                <span className="flex items-center gap-1 text-[12px] text-emerald-600 dark:text-emerald-400">
-                  <CheckCircle2 className="size-3.5" /> {test.detail}
-                </span>
+                <div className="flex items-start gap-1.5 text-[11.5px] text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />
+                  <span className="whitespace-pre-line break-words">{test.detail}</span>
+                </div>
               ) : null}
               {test.status === 'error' ? (
-                <span className="flex items-start gap-1 text-[12px] text-destructive">
+                <div className="flex items-start gap-1.5 text-[11.5px] text-destructive">
                   <XCircle className="mt-0.5 size-3.5 shrink-0" />
-                  <span className="break-all">{test.detail}</span>
+                  <span className="whitespace-pre-line break-words">{test.detail}</span>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 rounded-lg border border-border bg-white/[0.03] p-3">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="directKey">Direct API key</Label>
+              {draft.directKey?.trim() ? (
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-400">
+                  on
                 </span>
               ) : null}
             </div>
+            <Input
+              id="directKey"
+              type="password"
+              value={draft.directKey ?? ''}
+              placeholder="sk-… (optional)"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => setDraft({ ...draft, directKey: e.target.value })}
+            />
+            <div className="grid grid-cols-1 gap-1.5 pt-1 sm:grid-cols-2">
+              <Input
+                value={draft.directBase ?? ''}
+                placeholder="https://api.openai.com/v1"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setDraft({ ...draft, directBase: e.target.value })}
+              />
+              <Input
+                value={draft.directModel ?? ''}
+                placeholder="gpt-4o-mini"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setDraft({ ...draft, directModel: e.target.value })}
+              />
+            </div>
+            <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+              Optional. With a key the phone calls the provider itself, so no proxy or server sits in
+              between. Works with OpenAI, OpenRouter (https://openrouter.ai/api/v1) and Groq. The key is
+              stored on this device only.
+            </p>
           </div>
 
           <div className="rounded-lg border border-border bg-white/[0.03] p-3 text-[11.5px] leading-relaxed text-muted-foreground">

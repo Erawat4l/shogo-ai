@@ -9,7 +9,7 @@ import { Composer } from './components/Composer'
 import { MessageBubble } from './components/MessageBubble'
 import { MoreScreen } from './components/MoreScreen'
 import { SettingsSheet } from './components/SettingsSheet'
-import { fetchModels, streamChat, type ChatPart, type ChatTurn } from './lib/api'
+import { fetchModels, probeConnection, streamChat, type ChatPart, type ChatTurn } from './lib/api'
 import { canAccept, fileToAttachment } from './lib/files'
 import {
   loadActiveId,
@@ -162,6 +162,16 @@ export default function App() {
   }, [activeId])
 
   const loadModels = useCallback(async () => {
+    // Direct mode does not use the server's model list at all — probing it
+    // would only paint a red status for a server that is no longer in the path.
+    if (settings.directKey?.trim()) {
+      setModels([])
+      setServerError(null)
+      setWarming(false)
+      setLoadingModels(false)
+      return
+    }
+
     setLoadingModels(true)
     setWarming(false)
     let lastError = 'Could not reach the server'
@@ -311,7 +321,7 @@ export default function App() {
       try {
         await streamChat(
           settings.apiBase,
-          { model: settings.model, system: settings.system },
+          settings,
           turns,
           {
             onDelta: (chunk) => {
@@ -347,6 +357,14 @@ export default function App() {
         const stopped = controller.signal.aborted
         if (!stopped) {
           const networkish = isNetworkError(error.message)
+          // Ask the server what it can actually receive. A GET that works while
+          // a POST fails is the proxy refusing the request — worth saying out
+          // loud instead of leaving a bare status code to puzzle over.
+          let detail = error.message
+          if (!settings.directKey?.trim()) {
+            const probe = await probeConnection(settings.apiBase).catch(() => '')
+            if (probe) detail = `${detail}\n\nReachability: ${probe}`
+          }
           commit(convoId, {
             id: newId(),
             role: 'assistant',
@@ -356,8 +374,8 @@ export default function App() {
             // An error is the whole story — an amber notice beside it just says
             // the same thing twice.
             error: networkish
-              ? 'Couldn’t reach the server — the request never completed. Check your connection, then try again.'
-              : error.message,
+              ? `Couldn’t reach the server — the request never completed. Check your connection, then try again.\n\nReachability: ${detail}`
+              : detail,
           })
           if (networkish) {
             setServerError(`${error.message} · ${settings.apiBase || location.origin}`)

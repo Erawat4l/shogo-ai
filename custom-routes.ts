@@ -13,6 +13,43 @@ import { Hono } from 'hono'
 
 const app = new Hono()
 
+/**
+ * Records what actually arrives at the pod. When the app reports a failure that
+ * our own code never logged, the request died in the proxy in front of us — and
+ * that is a completely different fix from a bad request or a dead upstream.
+ * Logging must never break a request, so every call is best-effort.
+ */
+const REQUEST_LOG = `${process.cwd()}/.tmp/requests.jsonl`
+
+async function logRequest(entry: Record<string, unknown>): Promise<void> {
+  try {
+    const { appendFile, mkdir } = await import('node:fs/promises')
+    await mkdir(`${process.cwd()}/.tmp`, { recursive: true })
+    await appendFile(REQUEST_LOG, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`)
+  } catch {
+    /* never fail a request because a log line could not be written */
+  }
+}
+
+/**
+ * Reachability probe. The app calls this with GET and POST when a chat request
+ * fails, so the error it shows says whether the proxy is blocking the method,
+ * the body, or the reply stream.
+ */
+app.all('/_probe', async (c) => {
+  const body = c.req.method === 'POST' ? await c.req.text().catch(() => '') : ''
+  const entry = {
+    method: c.req.method,
+    bytes: body.length,
+    ua: (c.req.header('user-agent') || '').slice(0, 70),
+    host: c.req.header('host') || '',
+    cfRay: c.req.header('cf-ray') || '',
+    forwardedFor: (c.req.header('x-forwarded-for') || '').split(',')[0]?.trim() || '',
+  }
+  await logRequest({ probe: true, ...entry })
+  return c.json({ ok: true, ...entry, when: new Date().toISOString() })
+})
+
 const AI_BASE = (process.env.AI_PROXY_URL || 'https://studio.shogo.ai/api/ai/v1').replace(/\/$/, '')
 const AI_TOKEN = process.env.AI_PROXY_TOKEN || ''
 
@@ -136,6 +173,15 @@ app.post('/chat', async (c) => {
   // model this account can actually call.
   const model = !requested || requested === 'auto' ? DEFAULT_MODEL_ID : requested
   const system = typeof payload.system === 'string' && payload.system.trim() ? payload.system : SYSTEM_PROMPT
+
+  await logRequest({
+    chat: true,
+    model,
+    messages: messages.length,
+    bytes: JSON.stringify(payload).length,
+    ua: (c.req.header('user-agent') || '').slice(0, 70),
+    cfRay: c.req.header('cf-ray') || '',
+  })
 
   let upstream: Response
   try {

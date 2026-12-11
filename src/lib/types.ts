@@ -36,6 +36,14 @@ export interface Settings {
   system: string
   theme: 'dark' | 'light'
   apiBase: string
+  /**
+   * Direct mode: when a provider key is present the app talks to the provider
+   * itself instead of through the Shogo server, which sidesteps any proxy
+   * between the phone and the pod.
+   */
+  directKey?: string
+  directBase?: string
+  directModel?: string
 }
 
 export interface ModelInfo {

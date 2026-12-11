@@ -35,6 +35,9 @@ export function loadSettings(defaultModel: string): Settings {
       system: typeof parsed.system === 'string' ? parsed.system : fallback.system,
       theme: parsed.theme === 'light' ? 'light' : 'dark',
       apiBase: typeof parsed.apiBase === 'string' ? parsed.apiBase : fallback.apiBase,
+      directKey: typeof parsed.directKey === 'string' ? parsed.directKey : '',
+      directBase: typeof parsed.directBase === 'string' ? parsed.directBase : '',
+      directModel: typeof parsed.directModel === 'string' ? parsed.directModel : '',
     }
   } catch {
     return fallback

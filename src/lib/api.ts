@@ -157,11 +157,25 @@ async function streamOnce(
  */
 export async function streamChat(
   apiBase: string,
-  settings: Pick<Settings, 'model' | 'system'>,
+  settings: Settings,
   turns: ChatTurn[],
   handlers: StreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
+  // Direct mode: with a provider key the phone talks to the provider itself, so
+  // nothing between it and the reply can fail — no proxy, no pod cold start.
+  if (settings.directKey?.trim()) {
+    try {
+      await directStream(settings, turns, handlers, signal)
+      return
+    } catch (err) {
+      if (signal?.aborted || !worthFallback(err)) throw err
+    }
+    handlers.onReset?.()
+    await directOnce(settings, turns, handlers, signal)
+    return
+  }
+
   try {
     await streamOnce(apiBase, settings, turns, handlers, signal)
     return
@@ -192,4 +206,153 @@ export async function streamChat(
   if (body.content) handlers.onDelta(body.content)
   if (body.finishReason) handlers.onFinish?.(body.finishReason)
   handlers.onDone?.()
+}
+
+/** Any OpenAI-compatible provider the user already has a key for. */
+export const DIRECT_DEFAULT_BASE = 'https://api.openai.com/v1'
+export const DIRECT_DEFAULT_MODEL = 'gpt-4o-mini'
+
+function directUrl(settings: Settings): string {
+  const base = (settings.directBase?.trim() || DIRECT_DEFAULT_BASE).replace(/\/+$/, '')
+  return `${base}/chat/completions`
+}
+
+function directBody(settings: Settings, turns: ChatTurn[], stream: boolean): string {
+  const system = settings.system?.trim()
+  return JSON.stringify({
+    model: settings.directModel?.trim() || DIRECT_DEFAULT_MODEL,
+    stream,
+    messages: system ? [{ role: 'system', content: system }, ...turns] : turns,
+  })
+}
+
+function directHeaders(settings: Settings): Record<string, string> {
+  return {
+    'content-type': 'application/json',
+    authorization: `Bearer ${(settings.directKey ?? '').trim()}`,
+  }
+}
+
+type ProviderChunk = {
+  error?: { message?: string } | string
+  choices?: Array<{
+    finish_reason?: string
+    delta?: { content?: string; reasoning?: string; reasoning_content?: string }
+    message?: { content?: string; reasoning?: string }
+  }>
+}
+
+async function directStream(
+  settings: Settings,
+  turns: ChatTurn[],
+  handlers: StreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(directUrl(settings), {
+    method: 'POST',
+    headers: directHeaders(settings),
+    body: directBody(settings, turns, true),
+    signal,
+  })
+  if (!res.ok) throw new ChatError(await readError(res), res.status)
+  if (!res.body) throw new ChatError('The provider returned an empty response')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finish = ''
+
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const frames = buffer.split('\n\n')
+    buffer = frames.pop() ?? ''
+
+    for (const frame of frames) {
+      const line = frame.split('\n').find((l) => l.startsWith('data:'))
+      if (!line) continue
+      const data = line.slice(5).trim()
+      if (!data || data === '[DONE]') continue
+      let chunk: ProviderChunk
+      try {
+        chunk = JSON.parse(data) as ProviderChunk
+      } catch {
+        continue
+      }
+      if (chunk.error) {
+        const message =
+          typeof chunk.error === 'string' ? chunk.error : (chunk.error.message ?? 'Provider error')
+        throw new ChatError(message)
+      }
+      const choice = chunk.choices?.[0]
+      const reasoning = choice?.delta?.reasoning ?? choice?.delta?.reasoning_content
+      if (reasoning) handlers.onReasoning?.(reasoning)
+      if (choice?.delta?.content) handlers.onDelta(choice.delta.content)
+      if (choice?.finish_reason) finish = choice.finish_reason
+    }
+  }
+  if (finish) handlers.onFinish?.(finish)
+  handlers.onDone?.()
+}
+
+async function directOnce(
+  settings: Settings,
+  turns: ChatTurn[],
+  handlers: StreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(directUrl(settings), {
+    method: 'POST',
+    headers: directHeaders(settings),
+    body: directBody(settings, turns, false),
+    signal,
+  })
+  if (!res.ok) throw new ChatError(await readError(res), res.status)
+
+  const body = (await res.json()) as ProviderChunk
+  if (body.error) {
+    const message = typeof body.error === 'string' ? body.error : (body.error.message ?? 'Provider error')
+    throw new ChatError(message)
+  }
+  const choice = body.choices?.[0]
+  if (choice?.message?.reasoning) handlers.onReasoning?.(choice.message.reasoning)
+  if (choice?.message?.content) handlers.onDelta(choice.message.content)
+  if (choice?.finish_reason) handlers.onFinish?.(choice.finish_reason)
+  handlers.onDone?.()
+}
+
+/**
+ * Asks the server what it can actually receive. A GET that succeeds while a
+ * POST fails is a proxy refusing the method — a different problem (and a
+ * different fix) from a server that rejects the request or an upstream that is
+ * down, and the app can now say which one it hit.
+ */
+export async function probeConnection(apiBase: string): Promise<string> {
+  const run = async (method: 'GET' | 'POST'): Promise<string> => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 10000)
+    try {
+      const res = await fetch(endpoint(apiBase, '/api/_probe'), {
+        method,
+        ...(method === 'POST'
+          ? { headers: { 'content-type': 'application/json' }, body: '{"ping":1}' }
+          : {}),
+        signal: controller.signal,
+      })
+      const text = (await res.text().catch(() => ''))
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 60)
+      return `${method} ${res.status}${res.ok ? '' : ` “${text}”`}`
+    } catch {
+      return `${method} no response`
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  const [get, post] = await Promise.all([run('GET'), run('POST')])
+  return `${get} · ${post}`
 }
