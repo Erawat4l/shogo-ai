@@ -5,7 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
     <title>Shogo AI</title>
     <meta name="description" content="Shogo AI — your assistant, on your device." />
-    <meta name="theme-color" content="#0a0a0c" />
+    <meta name="theme-color" content="#08080a" />
+    <style>
+      /* Paint the canvas before any bundle loads — no white flash on cold start. */
+      html,
+      body {
+        margin: 0;
+        background: #08080a;
+        color: #ececf1;
+      }
+    </style>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

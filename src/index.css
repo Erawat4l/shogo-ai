@@ -5,47 +5,39 @@
 
 @plugin "tailwindcss-animate";
 
-:root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --radius: 0.625rem;
-}
-
+/*
+ * Shogo palette. The app is dark-only by design: a near-black canvas, one
+ * violet→blue brand gradient, and translucent white hairlines for structure —
+ * no solid grey borders, no pure-white surfaces.
+ */
+:root,
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --background: #08080a;
+  --foreground: #ececf1;
+  --card: #131318;
+  --card-foreground: #ececf1;
+  --popover: #17171d;
+  --popover-foreground: #ececf1;
+  --primary: #7c5cff;
+  --primary-foreground: #ffffff;
+  --secondary: #1c1c23;
+  --secondary-foreground: #ececf1;
+  --muted: #17171d;
+  --muted-foreground: #8b8b97;
+  --accent: #1f1f27;
+  --accent-foreground: #ececf1;
+  --destructive: #ff5f57;
+  --border: #ffffff14;
+  --input: #ffffff1f;
+  --ring: #7c5cff;
+  --radius: 0.875rem;
+
+  /* Shogo-specific surfaces */
+  --surface-1: #131318;
+  --surface-2: #17171d;
+  --bubble-user: #1e1e26;
+  --brand-a: #7c5cff;
+  --brand-b: #4f8cff;
 }
 
 @theme inline {
@@ -79,10 +71,116 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    -webkit-tap-highlight-color: transparent;
   }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
   body {
     @apply bg-background text-foreground antialiased;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
-      Oxygen, Ubuntu, Cantarell, 'Helvetica Neue', sans-serif;
+    font-family:
+      -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu,
+      'Helvetica Neue', sans-serif;
+    overscroll-behavior-y: none;
   }
+
+  /* The chat owns its own scroll region; a visible bar on a phone is noise. */
+  ::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+
+  textarea,
+  input {
+    font-size: 16px; /* below 16px iOS/Android WebView zooms the viewport in */
+  }
+}
+
+@keyframes shogo-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes shogo-blink {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes shogo-sheen {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+@keyframes shogo-orb {
+  0%,
+  100% {
+    opacity: 0.5;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.75;
+    transform: scale(1.08);
+  }
+}
+
+.animate-rise {
+  animation: shogo-rise 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-orb {
+  animation: shogo-orb 4.5s ease-in-out infinite;
+}
+
+.brand-gradient {
+  background-image: linear-gradient(135deg, var(--brand-a), var(--brand-b));
+}
+
+/* Reasoning text that is still being produced reads as flowing, not static. */
+.sheen-text {
+  background-image: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--foreground) 45%,
+    var(--muted-foreground) 90%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shogo-sheen 2.2s linear infinite;
+}
+
+.thinking-dots > span {
+  animation: shogo-blink 1.1s ease-in-out infinite;
+}
+.thinking-dots > span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.thinking-dots > span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }

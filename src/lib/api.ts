@@ -20,7 +20,20 @@ async function readError(res: Response): Promise<string> {
 }
 
 export async function fetchModels(apiBase: string): Promise<{ models: ModelInfo[]; defaultModel?: string }> {
-  const res = await fetch(endpoint(apiBase, '/api/models'))
+  // A sleeping pod can accept the TCP connection but never answer, so a bare
+  // fetch would hang past the app's whole wake-retry budget.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 20000)
+  let res: Response
+  try {
+    res = await fetch(endpoint(apiBase, '/api/models'), { signal: controller.signal })
+  } catch (err) {
+    throw new Error(
+      controller.signal.aborted ? 'The server did not respond in time' : (err as Error).message,
+    )
+  } finally {
+    clearTimeout(timer)
+  }
   if (!res.ok) throw new Error(await readError(res))
   const body = (await res.json()) as { models?: ModelInfo[]; defaultModel?: string }
   return { models: body.models ?? [], defaultModel: body.defaultModel }

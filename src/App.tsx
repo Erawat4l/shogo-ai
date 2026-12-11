@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Download, Loader2, PanelLeft, Plus, RefreshCw, Settings2, Sparkles } from 'lucide-react'
+import { ArrowUpRight, Download, Loader2, PanelLeft, Plus, RefreshCw, Settings2, Zap } from 'lucide-react'
 import { Composer } from './components/Composer'
 import { ConversationsSheet } from './components/ConversationsSheet'
 import { MessageBubble } from './components/MessageBubble'
@@ -23,6 +23,11 @@ const SUGGESTIONS = [
   { label: 'Draft a message', prompt: 'Draft a short, friendly message to my team explaining that the release slipped by two days.' },
   { label: 'Plan my week', prompt: 'Help me plan a focused 5-day week with three priorities, deep-work blocks and a review on Friday.' },
 ]
+
+/** The pod sleeps when idle, so a cold start is normal — retry before giving up. */
+const WAKE_DELAYS = [0, 2000, 4000, 8000, 12000]
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 interface InstallEvent extends Event {
   prompt: () => Promise<void>
@@ -52,6 +57,11 @@ function noticeFor(finishReason: string, content: string, reasoning: string): st
   return undefined
 }
 
+/** Distinguishes "the server is unreachable" from "the model returned an error". */
+function isNetworkError(message: string): boolean {
+  return /failed to fetch|networkerror|load failed|fetch failed|econnrefused|timed? ?out/i.test(message)
+}
+
 export default function App() {
   const [settings, setSettings] = useState<Settings>(() => loadSettings(''))
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations())
@@ -59,6 +69,7 @@ export default function App() {
   const [models, setModels] = useState<ModelInfo[]>([])
   const [serverError, setServerError] = useState<string | null>(null)
   const [loadingModels, setLoadingModels] = useState(true)
+  const [warming, setWarming] = useState(false)
   const [live, setLive] = useState<{ text: string; reasoning: string } | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [convoOpen, setConvoOpen] = useState(false)
@@ -68,6 +79,7 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
+  const aliveRef = useRef(true)
 
   const active = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? null,
@@ -76,8 +88,11 @@ export default function App() {
   const activeModel = models.find((m) => m.id === settings.model)
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', settings.theme === 'dark')
-  }, [settings.theme])
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     const timer = setTimeout(() => saveConversations(conversations), 400)
@@ -90,25 +105,41 @@ export default function App() {
 
   const loadModels = useCallback(async () => {
     setLoadingModels(true)
-    try {
-      const { models: found, defaultModel } = await fetchModels(settings.apiBase)
-      setModels(found)
-      setServerError(null)
-      if (!settings.model && defaultModel) {
-        setSettings((prev) => ({ ...prev, model: defaultModel }))
+    setWarming(false)
+    let lastError = 'Could not reach the server'
+
+    for (let attempt = 0; attempt < WAKE_DELAYS.length; attempt++) {
+      if (WAKE_DELAYS[attempt]) {
+        if (attempt > 0) setWarming(true)
+        await sleep(WAKE_DELAYS[attempt])
       }
-    } catch (err) {
-      setServerError((err as Error).message)
-    } finally {
-      setLoadingModels(false)
+      if (!aliveRef.current) return
+
+      try {
+        const { models: found, defaultModel } = await fetchModels(settings.apiBase)
+        if (!aliveRef.current) return
+        setModels(found)
+        setServerError(null)
+        setWarming(false)
+        setLoadingModels(false)
+        if (defaultModel) {
+          setSettings((prev) => (prev.model ? prev : { ...prev, model: defaultModel }))
+        }
+        return
+      } catch (err) {
+        lastError = (err as Error).message
+      }
     }
-  }, [settings.apiBase, settings.model])
+
+    if (!aliveRef.current) return
+    setWarming(false)
+    setLoadingModels(false)
+    setServerError(lastError)
+  }, [settings.apiBase])
 
   useEffect(() => {
     void loadModels()
-    // Re-resolve models when the backend URL changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.apiBase])
+  }, [loadModels])
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -244,10 +275,8 @@ export default function App() {
         })
       } catch (err) {
         const error = err as Error
-        const stopped = error.name === 'AbortError'
-        if (stopped && !acc && !reasoning) {
-          // Nothing was produced before the user hit Stop — leave no empty bubble.
-        } else {
+        const stopped = controller.signal.aborted
+        if (!stopped) {
           commit(convoId, {
             id: newId(),
             role: 'assistant',
@@ -257,7 +286,11 @@ export default function App() {
             notice: stopped ? undefined : noticeFor(finishReason, acc, reasoning),
             error: stopped ? undefined : error.message,
           })
-          if (!stopped) setServerError(error.message)
+          if (isNetworkError(error.message)) {
+            setServerError(error.message)
+            // The reply never started: a sleeping pod is the likely cause.
+            void loadModels()
+          }
         }
       } finally {
         if (frame) cancelAnimationFrame(frame)
@@ -266,7 +299,7 @@ export default function App() {
         abortRef.current = null
       }
     },
-    [activeId, commit, conversations, settings, streaming],
+    [activeId, commit, conversations, settings, streaming, loadModels],
   )
 
   const send = useCallback(
@@ -307,39 +340,39 @@ export default function App() {
 
   const messages = active?.messages ?? []
   const showEmpty = messages.length === 0 && !live
+  const unreachable = Boolean(serverError) && !models.length
+
+  const status = serverError
+    ? { dot: 'bg-destructive', text: warming ? 'Waking server…' : 'No connection' }
+    : warming
+      ? { dot: 'bg-amber-400 animate-pulse', text: 'Waking server…' }
+      : loadingModels
+        ? { dot: 'bg-muted-foreground animate-pulse', text: 'Connecting…' }
+        : { dot: 'bg-emerald-500', text: activeModel?.name ?? 'Shogo' }
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
-      <header className="flex shrink-0 items-center gap-1 border-b border-border/70 px-2 py-2">
+      <header className="flex shrink-0 items-center gap-1 border-b border-white/[0.06] bg-background/85 px-2 py-2 backdrop-blur-xl">
         <button
           type="button"
           aria-label="Open chats"
           onClick={() => setConvoOpen(true)}
-          className="flex size-9 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
+          className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
         >
-          <PanelLeft className="size-5" />
+          <PanelLeft className="size-[19px]" />
         </button>
 
-        <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setSettingsOpen(true)}>
-          <div className="truncate text-[15px] font-semibold leading-tight">
-            {active?.title ?? 'Shogo AI'}
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          className="min-w-0 flex-1 px-1 text-left"
+        >
+          <div className="truncate text-[14.5px] font-semibold leading-tight tracking-[-0.01em]">
+            {active?.title ?? 'Shogo'}
           </div>
-          <div className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
-            {serverError ? (
-              <>
-                <span className="size-1.5 rounded-full bg-destructive" />
-                Offline
-              </>
-            ) : loadingModels ? (
-              <>
-                <Loader2 className="size-2.5 animate-spin" /> Connecting…
-              </>
-            ) : (
-              <>
-                <span className="size-1.5 rounded-full bg-emerald-500" />
-                {activeModel?.name ?? 'Shogo AI'}
-              </>
-            )}
+          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-none text-muted-foreground">
+            <span className={`size-1.5 shrink-0 rounded-full ${status.dot}`} />
+            <span className="truncate">{status.text}</span>
           </div>
         </button>
 
@@ -348,9 +381,9 @@ export default function App() {
             type="button"
             aria-label="Install app"
             onClick={install}
-            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
+            className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
           >
-            <Download className="size-4.5" />
+            <Download className="size-[18px]" />
           </button>
         ) : null}
 
@@ -358,58 +391,87 @@ export default function App() {
           type="button"
           aria-label="New chat"
           onClick={startNewChat}
-          className="flex size-9 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
+          className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
         >
           <Plus className="size-5" />
         </button>
-        <button
-          type="button"
-          aria-label="Settings"
-          onClick={() => setSettingsOpen(true)}
-          className="flex size-9 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
-        >
-          <Settings2 className="size-4.5" />
-        </button>
       </header>
+
+      {serverError && models.length ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/[0.07] px-3 py-1.5">
+          <span className="size-1.5 shrink-0 rounded-full bg-destructive" />
+          <p className="min-w-0 flex-1 truncate text-[11.5px] text-destructive">{serverError}</p>
+          <button
+            type="button"
+            onClick={() => void loadModels()}
+            className="flex min-h-7 shrink-0 items-center gap-1 rounded-full bg-destructive/15 px-2 text-[11.5px] font-medium text-destructive active:scale-95"
+          >
+            <RefreshCw className="size-3" /> Retry
+          </button>
+        </div>
+      ) : null}
 
       <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto overscroll-contain">
         {showEmpty ? (
-          <div className="mx-auto flex max-w-lg flex-col items-center px-5 pt-10 pb-8 text-center">
-            <div className="flex size-14 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-lg shadow-indigo-500/20">
-              <Sparkles className="size-7" />
+          <div className="mx-auto flex min-h-full max-w-lg flex-col items-center justify-center px-5 py-8">
+            <div className="relative">
+              <div className="brand-gradient animate-orb absolute inset-0 -z-10 rounded-full opacity-60 blur-2xl" />
+              <div className="brand-gradient flex size-16 items-center justify-center rounded-[22px] shadow-[0_12px_40px_-12px_rgba(124,92,255,0.9)]">
+                <Zap className="size-8 text-white" fill="currentColor" strokeWidth={0} />
+              </div>
             </div>
-            <h1 className="mt-4 text-xl font-semibold">Shogo AI</h1>
-            <p className="mt-1 max-w-xs text-[13.5px] leading-relaxed text-muted-foreground">
-              Your assistant on this device. Ask anything — code, writing, planning, or a quick question.
+
+            <h1 className="mt-5 text-[23px] font-semibold tracking-[-0.02em]">Shogo</h1>
+            <p className="mt-1.5 max-w-[17rem] text-center text-[13.5px] leading-relaxed text-muted-foreground">
+              Ask anything — code, writing, planning, or a quick question.
             </p>
 
-            {serverError ? (
-              <div className="mt-5 w-full rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-left">
-                <div className="text-[13px] font-medium text-destructive">Can’t reach the AI server</div>
-                <div className="mt-0.5 break-words text-[12px] text-destructive/90">{serverError}</div>
-                <button
-                  type="button"
-                  onClick={() => void loadModels()}
-                  className="mt-2 flex items-center gap-1.5 rounded-lg bg-destructive/15 px-2.5 py-1.5 text-[12px] font-medium text-destructive"
-                >
-                  <RefreshCw className="size-3" /> Retry
-                </button>
+            {unreachable ? (
+              <div className="mt-6 w-full rounded-2xl border border-destructive/25 bg-destructive/[0.07] p-3.5 text-left">
+                <div className="text-[13.5px] font-semibold text-destructive">
+                  {warming ? 'Waking the server…' : 'Can’t reach the server'}
+                </div>
+                <p className="mt-1 text-[12px] leading-relaxed break-words text-destructive/80">
+                  {serverError}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void loadModels()}
+                    className="flex min-h-8 items-center gap-1.5 rounded-lg bg-destructive/15 px-2.5 text-[12px] font-medium text-destructive active:scale-95"
+                  >
+                    {warming ? (
+                      <Loader2 className="size-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="size-3" />
+                    )}
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(true)}
+                    className="flex min-h-8 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12px] font-medium text-foreground active:scale-95"
+                  >
+                    <Settings2 className="size-3" /> Server settings
+                  </button>
+                </div>
               </div>
-            ) : null}
-
-            <div className="mt-6 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-              {SUGGESTIONS.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => void send(item.prompt)}
-                  disabled={streaming}
-                  className="rounded-xl border border-border bg-card px-3 py-2.5 text-left text-[13px] transition active:scale-[0.99] hover:border-foreground/20 hover:bg-accent/50 disabled:opacity-50"
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            ) : (
+              <div className="mt-7 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                {SUGGESTIONS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => void send(item.prompt)}
+                    disabled={streaming || loadingModels}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-[var(--surface-1)] px-3.5 py-3 text-left text-[13px] text-foreground/90 transition hover:border-white/[0.14] hover:bg-white/[0.04] active:scale-[0.99] disabled:opacity-50"
+                  >
+                    <span className="min-w-0">{item.label}</span>
+                    <ArrowUpRight className="size-4 shrink-0 text-foreground/45" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <div className="mx-auto max-w-2xl space-y-5 px-3.5 py-4">
@@ -425,7 +487,13 @@ export default function App() {
             {live ? (
               <MessageBubble
                 streaming
-                message={{ id: 'live', role: 'assistant', content: live.text, reasoning: live.reasoning || undefined, createdAt: Date.now() }}
+                message={{
+                  id: 'live',
+                  role: 'assistant',
+                  content: live.text,
+                  reasoning: live.reasoning || undefined,
+                  createdAt: Date.now(),
+                }}
               />
             ) : null}
             <div className="h-2" />
@@ -433,7 +501,14 @@ export default function App() {
         )}
       </div>
 
-      <Composer streaming={streaming} disabled={Boolean(serverError) && !models.length} onSend={(t) => void send(t)} onStop={stop} />
+      <Composer
+        streaming={streaming}
+        disabled={unreachable}
+        modelName={activeModel?.name}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onSend={(t) => void send(t)}
+        onStop={stop}
+      />
 
       <ConversationsSheet
         open={convoOpen}
