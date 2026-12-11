@@ -6,6 +6,12 @@ GitHub Actions.
 
 ## Get the APK
 
+**Fastest:** download [`shogo-ai.apk`](https://github.com/Erawat4l/shogo-ai/releases/latest/download/shogo-ai.apk)
+from the latest release — no build needed. It is signed with the project's
+stable release key, so it installs as an update over earlier builds.
+
+Or build one yourself:
+
 1. Open this repo's **Actions** tab → **Android APK** → **Run workflow**.
 2. When the green run finishes, open it and download the **`shogo-ai-apk`** artifact.
 3. On the phone, tap the downloaded `.apk` → allow install from that app once →
