@@ -2,11 +2,13 @@ package ai.shogo.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.ViewGroup;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -32,9 +34,11 @@ public class MainActivity extends Activity {
 
     private static final String VIRTUAL_HOST = "app.local";
     private static final String START_URL = "https://" + VIRTUAL_HOST + "/index.html";
-    private static final int BG = Color.rgb(10, 10, 12);
+    private static final int BG = Color.rgb(8, 8, 10);
+    private static final int FILE_CHOOSER_REQUEST = 1001;
 
     private WebView webView;
+    private ValueCallback<Uri[]> fileCallback;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -59,13 +63,85 @@ public class MainActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        settings.setUserAgentString(settings.getUserAgentString() + " ShogoAI/1.0");
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setUserAgentString(settings.getUserAgentString() + " ShogoAI/1.2");
 
         webView.setWebViewClient(new AssetClient(this));
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new FileChooserClient());
 
         setContentView(webView);
         webView.loadUrl(START_URL);
+    }
+
+    /**
+     * Without this, every <input type="file"> in the page is inert: WebView has
+     * no file picker of its own, so an attach button does nothing at all.
+     */
+    private final class FileChooserClient extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(
+                WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (fileCallback != null) {
+                fileCallback.onReceiveValue(null);
+            }
+            fileCallback = callback;
+
+            String[] accept = params.getAcceptTypes();
+            String mime = "*/*";
+            if (accept != null) {
+                for (String type : accept) {
+                    if (type != null && !type.trim().isEmpty()) {
+                        mime = type;
+                        break;
+                    }
+                }
+            }
+
+            Intent content = new Intent(Intent.ACTION_GET_CONTENT);
+            content.addCategory(Intent.CATEGORY_OPENABLE);
+            content.setType(mime);
+            if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                content.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+
+            Intent chooser = Intent.createChooser(content, "Attach a file");
+            try {
+                startActivityForResult(chooser, FILE_CHOOSER_REQUEST);
+                return true;
+            } catch (Exception noPicker) {
+                fileCallback = null;
+                return false;
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == FILE_CHOOSER_REQUEST) {
+            if (fileCallback == null) {
+                super.onActivityResult(requestCode, resultCode, data);
+                return;
+            }
+
+            Uri[] results = null;
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                ClipData clip = data.getClipData();
+                if (clip != null) {
+                    results = new Uri[clip.getItemCount()];
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        results[i] = clip.getItemAt(i).getUri();
+                    }
+                } else if (data.getData() != null) {
+                    results = new Uri[] { data.getData() };
+                }
+            }
+
+            fileCallback.onReceiveValue(results);
+            fileCallback = null;
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     /** Serves bundled assets and hands any external link to the system browser. */

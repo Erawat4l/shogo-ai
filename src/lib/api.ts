@@ -1,8 +1,12 @@
 import type { ModelInfo, Settings } from './types'
 
+export type ChatPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export interface ChatTurn {
   role: 'user' | 'assistant'
-  content: string
+  content: string | ChatPart[]
 }
 
 function endpoint(apiBase: string, path: string): string {

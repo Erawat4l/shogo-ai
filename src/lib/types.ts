@@ -9,6 +9,18 @@ export interface Message {
   error?: string
   /** Non-fatal note shown in amber, e.g. a reply that hit the length limit. */
   notice?: string
+  /** Files the user attached to this turn. */
+  attachments?: Attachment[]
+}
+
+export interface Attachment {
+  id: string
+  name: string
+  mime: string
+  kind: 'image' | 'text'
+  /** data URL for images, decoded text for text files. */
+  data: string
+  size: number
 }
 
 export interface Conversation {

@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { AlertCircle, ChevronDown, RotateCcw, TriangleAlert, Zap } from 'lucide-react'
+import { AlertCircle, ChevronDown, FileText, RotateCcw, TriangleAlert, Zap } from 'lucide-react'
 import { MarkdownView } from './MarkdownView'
 import type { Message } from '../lib/types'
 
@@ -15,10 +15,35 @@ export const MessageBubble = memo(function MessageBubble({ message, streaming, o
 
   if (isUser) {
     return (
-      <div className="animate-rise flex justify-end pl-10">
-        <div className="max-w-full rounded-[20px] rounded-br-[7px] bg-[var(--bubble-user)] px-3.5 py-2.5 text-[15px] leading-[1.6] break-words whitespace-pre-wrap ring-1 ring-white/[0.06]">
-          {message.content}
-        </div>
+      <div className="animate-rise flex flex-col items-end gap-1.5 pl-10">
+        {message.attachments?.length ? (
+          <div className="flex max-w-full flex-wrap justify-end gap-1.5">
+            {message.attachments.map((file) =>
+              file.kind === 'image' && file.data ? (
+                <img
+                  key={file.id}
+                  src={file.data}
+                  alt={file.name}
+                  className="max-h-40 rounded-xl object-cover ring-1 ring-white/10"
+                />
+              ) : (
+                <span
+                  key={file.id}
+                  className="flex max-w-[13rem] items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.05] px-2 py-1 text-[11px]"
+                >
+                  <FileText className="size-3 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{file.name}</span>
+                </span>
+              ),
+            )}
+          </div>
+        ) : null}
+
+        {message.content ? (
+          <div className="max-w-full rounded-[20px] rounded-br-[7px] bg-[var(--bubble-user)] px-3.5 py-2.5 text-[15px] leading-[1.6] break-words whitespace-pre-wrap ring-1 ring-white/[0.06]">
+            {message.content}
+          </div>
+        ) : null}
       </div>
     )
   }

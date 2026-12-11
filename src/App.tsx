@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, Download, Loader2, PanelLeft, Plus, RefreshCw, Settings2, Zap } from 'lucide-react'
+import { AboutSheet } from './components/AboutSheet'
+import { AlertsScreen } from './components/AlertsScreen'
+import { AttachSheet } from './components/AttachSheet'
+import { BottomNav, type Tab } from './components/BottomNav'
+import { ChatsScreen } from './components/ChatsScreen'
 import { Composer } from './components/Composer'
-import { ConversationsSheet } from './components/ConversationsSheet'
 import { MessageBubble } from './components/MessageBubble'
+import { MoreScreen } from './components/MoreScreen'
 import { SettingsSheet } from './components/SettingsSheet'
-import { fetchModels, streamChat } from './lib/api'
+import { fetchModels, streamChat, type ChatPart, type ChatTurn } from './lib/api'
+import { canAccept, fileToAttachment } from './lib/files'
 import {
   loadActiveId,
   loadConversations,
@@ -15,7 +21,10 @@ import {
   saveSettings,
   titleFrom,
 } from './lib/storage'
-import type { Conversation, Message, ModelInfo, Settings } from './lib/types'
+import type { Attachment, Conversation, Message, ModelInfo, Settings } from './lib/types'
+
+const APP_VERSION = '1.2.0'
+const MAX_ATTACHMENTS = 3
 
 const SUGGESTIONS = [
   { label: 'Explain a tricky bug', prompt: 'Explain why a React useEffect can run twice in development, and how to avoid duplicate fetches.' },
@@ -48,7 +57,7 @@ function trimTrailingAssistant(messages: Message[]): Message[] {
 function noticeFor(finishReason: string, content: string, reasoning: string): string | undefined {
   if (!content.trim()) {
     return reasoning.trim()
-      ? 'The model spent its whole output budget on reasoning and produced no answer. Try again, or pick a faster model in Settings.'
+      ? 'The model spent its whole output budget on reasoning and produced no answer. Try again, or pick a faster model.'
       : 'The model returned an empty reply.'
   }
   if (finishReason === 'length') {
@@ -62,8 +71,49 @@ function isNetworkError(message: string): boolean {
   return /failed to fetch|networkerror|load failed|fetch failed|econnrefused|timed? ?out/i.test(message)
 }
 
+/**
+ * Builds the wire content for one turn. Photos are only re-sent for the message
+ * being answered — replaying every image in the history would blow the request
+ * size and the model's context for no benefit.
+ */
+function chatContent(
+  text: string,
+  attachments: Attachment[] | undefined,
+  includeImages: boolean,
+): string | ChatPart[] {
+  if (!attachments?.length) return text
+
+  const images: ChatPart[] = []
+  const extra: string[] = []
+
+  for (const file of attachments) {
+    if (file.kind === 'image') {
+      if (includeImages && file.data) {
+        images.push({ type: 'image_url', image_url: { url: file.data } })
+      } else {
+        extra.push(`[photo attached: ${file.name}]`)
+      }
+    } else {
+      extra.push(`--- ${file.name} ---\n${file.data}`)
+    }
+  }
+
+  const body = [text.trim(), ...extra].filter(Boolean).join('\n\n').slice(0, 20000)
+  if (!images.length) return body
+  return [{ type: 'text', text: body || 'Describe this.' }, ...images]
+}
+
+function buildTurns(messages: Message[], imagesOnLastUser: boolean): ChatTurn[] {
+  const kept = messages.filter((m) => m.content.trim() || m.attachments?.length)
+  const lastUser = kept.map((m) => m.role).lastIndexOf('user')
+  return kept.map((message, index) => ({
+    role: message.role,
+    content: chatContent(message.content, message.attachments, imagesOnLastUser && index === lastUser),
+  }))
+}
+
 export default function App() {
-  const [settings, setSettings] = useState<Settings>(() => loadSettings(''))
+  const [settings, setSettings] = useState<Settings>(() => loadSettings('auto'))
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations())
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const [models, setModels] = useState<ModelInfo[]>([])
@@ -72,20 +122,28 @@ export default function App() {
   const [warming, setWarming] = useState(false)
   const [live, setLive] = useState<{ text: string; reasoning: string } | null>(null)
   const [streaming, setStreaming] = useState(false)
-  const [convoOpen, setConvoOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [attachOpen, setAttachOpen] = useState(false)
+  const [aboutOpen, setAboutOpen] = useState(false)
   const [installEvent, setInstallEvent] = useState<InstallEvent | null>(null)
+  const [tab, setTab] = useState<Tab>('home')
+  const [pending, setPending] = useState<Attachment[]>([])
+  const [attachError, setAttachError] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const aliveRef = useRef(true)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const cameraRef = useRef<HTMLInputElement>(null)
+  const photoRef = useRef<HTMLInputElement>(null)
 
   const active = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? null,
     [conversations, activeId],
   )
   const activeModel = models.find((m) => m.id === settings.model)
+  const modelName = settings.model === 'auto' ? 'Auto' : (activeModel?.name ?? 'Auto')
 
   useEffect(() => {
     aliveRef.current = true
@@ -116,15 +174,12 @@ export default function App() {
       if (!aliveRef.current) return
 
       try {
-        const { models: found, defaultModel } = await fetchModels(settings.apiBase)
+        const { models: found } = await fetchModels(settings.apiBase)
         if (!aliveRef.current) return
         setModels(found)
         setServerError(null)
         setWarming(false)
         setLoadingModels(false)
-        if (defaultModel) {
-          setSettings((prev) => (prev.model ? prev : { ...prev, model: defaultModel }))
-        }
         return
       } catch (err) {
         lastError = (err as Error).message
@@ -189,20 +244,25 @@ export default function App() {
   }, [])
 
   const runTurn = useCallback(
-    async (convoId: string, text: string, mode: 'new' | 'retry') => {
+    async (convoId: string, text: string, mode: 'new' | 'retry', attachments: Attachment[] = []) => {
       if (streaming) return
       setServerError(null)
 
       const now = Date.now()
       const existing = conversations.find((c) => c.id === convoId)
       const history = existing?.messages ?? []
-      // A retry replaces the reply that failed, so drop trailing assistant turns.
       const base = mode === 'retry' ? trimTrailingAssistant(history) : history
-      const turns = [...base.filter((m) => m.content).map((m) => ({ role: m.role, content: m.content }))]
-      if (mode === 'new') turns.push({ role: 'user' as const, content: text })
+      const turns = buildTurns(base, mode === 'retry')
 
       if (mode === 'new') {
-        const userMessage: Message = { id: newId(), role: 'user', content: text, createdAt: now }
+        const userMessage: Message = {
+          id: newId(),
+          role: 'user',
+          content: text,
+          createdAt: now,
+          attachments: attachments.length ? attachments : undefined,
+        }
+        turns.push({ role: 'user', content: chatContent(text, attachments, true) })
         setConversations((prev) => {
           const found = prev.find((c) => c.id === convoId)
           if (found) {
@@ -212,7 +272,7 @@ export default function App() {
           }
           const created: Conversation = {
             id: convoId,
-            title: titleFrom(text),
+            title: titleFrom(text || attachments[0]?.name || 'Attachment'),
             messages: [userMessage],
             createdAt: now,
             updatedAt: now,
@@ -283,12 +343,11 @@ export default function App() {
             content: acc,
             reasoning: reasoning || undefined,
             createdAt: Date.now(),
-            notice: stopped ? undefined : noticeFor(finishReason, acc, reasoning),
-            error: stopped ? undefined : error.message,
+            notice: noticeFor(finishReason, acc, reasoning),
+            error: error.message,
           })
           if (isNetworkError(error.message)) {
             setServerError(error.message)
-            // The reply never started: a sleeping pod is the likely cause.
             void loadModels()
           }
         }
@@ -303,8 +362,16 @@ export default function App() {
   )
 
   const send = useCallback(
-    (text: string) => runTurn(activeId ?? newId(), text, 'new'),
-    [activeId, runTurn],
+    (text: string) => {
+      if (streaming) return
+      const attachments = pending
+      setPending([])
+      setAttachError(null)
+      stickRef.current = true
+      setTab('home')
+      void runTurn(activeId ?? newId(), text, 'new', attachments)
+    },
+    [activeId, pending, runTurn, streaming],
   )
 
   const retry = useCallback(() => {
@@ -320,6 +387,8 @@ export default function App() {
     stop()
     setActiveId(null)
     setLive(null)
+    setPending([])
+    setTab('home')
   }
 
   const deleteConversation = (id: string) => {
@@ -338,6 +407,39 @@ export default function App() {
     setInstallEvent(null)
   }
 
+  const handleFiles = async (list: FileList | null) => {
+    if (!list?.length) return
+    setAttachError(null)
+
+    const room = MAX_ATTACHMENTS - pending.length
+    if (room <= 0) {
+      setAttachError(`You can attach up to ${MAX_ATTACHMENTS} files per message.`)
+      return
+    }
+
+    try {
+      const added = await Promise.all(
+        Array.from(list)
+          .slice(0, room)
+          .map((file) => fileToAttachment(file)),
+      )
+      setPending((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS))
+    } catch (err) {
+      setAttachError((err as Error).message)
+    }
+  }
+
+  const onPick = (ref: React.RefObject<HTMLInputElement | null>) => {
+    const input = ref.current
+    if (!input) return
+    if (!canAccept(pending.length)) {
+      setAttachError(`You can attach up to ${MAX_ATTACHMENTS} files per message.`)
+      return
+    }
+    input.value = ''
+    input.click()
+  }
+
   const messages = active?.messages ?? []
   const showEmpty = messages.length === 0 && !live
   const unreachable = Boolean(serverError) && !models.length
@@ -348,56 +450,60 @@ export default function App() {
       ? { dot: 'bg-amber-400 animate-pulse', text: 'Waking server…' }
       : loadingModels
         ? { dot: 'bg-muted-foreground animate-pulse', text: 'Connecting…' }
-        : { dot: 'bg-emerald-500', text: activeModel?.name ?? 'Shogo' }
+        : { dot: 'bg-emerald-500', text: modelName }
+
+  const header = (
+    <header className="flex shrink-0 items-center gap-1 border-b border-white/[0.06] bg-background/85 px-2 py-2 backdrop-blur-xl">
+      <button
+        type="button"
+        aria-label="Open chats"
+        onClick={() => setTab('chats')}
+        className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
+      >
+        <PanelLeft className="size-[19px]" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setAttachOpen(true)}
+        className="min-w-0 flex-1 px-1 text-left"
+      >
+        <div className="truncate text-[14.5px] font-semibold leading-tight tracking-[-0.01em]">
+          {active?.title ?? 'Shogo'}
+        </div>
+        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-none text-muted-foreground">
+          <span className={`size-1.5 shrink-0 rounded-full ${status.dot}`} />
+          <span className="truncate">{status.text}</span>
+        </div>
+      </button>
+
+      {installEvent ? (
+        <button
+          type="button"
+          aria-label="Install app"
+          onClick={install}
+          className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
+        >
+          <Download className="size-[18px]" />
+        </button>
+      ) : null}
+
+      <button
+        type="button"
+        aria-label="New chat"
+        onClick={startNewChat}
+        className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
+      >
+        <Plus className="size-5" />
+      </button>
+    </header>
+  )
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
-      <header className="flex shrink-0 items-center gap-1 border-b border-white/[0.06] bg-background/85 px-2 py-2 backdrop-blur-xl">
-        <button
-          type="button"
-          aria-label="Open chats"
-          onClick={() => setConvoOpen(true)}
-          className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
-        >
-          <PanelLeft className="size-[19px]" />
-        </button>
+      {tab === 'home' ? header : null}
 
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          className="min-w-0 flex-1 px-1 text-left"
-        >
-          <div className="truncate text-[14.5px] font-semibold leading-tight tracking-[-0.01em]">
-            {active?.title ?? 'Shogo'}
-          </div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-none text-muted-foreground">
-            <span className={`size-1.5 shrink-0 rounded-full ${status.dot}`} />
-            <span className="truncate">{status.text}</span>
-          </div>
-        </button>
-
-        {installEvent ? (
-          <button
-            type="button"
-            aria-label="Install app"
-            onClick={install}
-            className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
-          >
-            <Download className="size-[18px]" />
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          aria-label="New chat"
-          onClick={startNewChat}
-          className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground active:scale-95"
-        >
-          <Plus className="size-5" />
-        </button>
-      </header>
-
-      {serverError && models.length ? (
+      {tab === 'home' && serverError && models.length ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/[0.07] px-3 py-1.5">
           <span className="size-1.5 shrink-0 rounded-full bg-destructive" />
           <p className="min-w-0 flex-1 truncate text-[11.5px] text-destructive">{serverError}</p>
@@ -411,114 +517,171 @@ export default function App() {
         </div>
       ) : null}
 
-      <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto overscroll-contain">
-        {showEmpty ? (
-          <div className="mx-auto flex min-h-full max-w-lg flex-col items-center justify-center px-5 py-8">
-            <div className="relative">
-              <div className="brand-gradient animate-orb absolute inset-0 -z-10 rounded-full opacity-60 blur-2xl" />
-              <div className="brand-gradient flex size-16 items-center justify-center rounded-[22px] shadow-[0_12px_40px_-12px_rgba(124,92,255,0.9)]">
-                <Zap className="size-8 text-white" fill="currentColor" strokeWidth={0} />
-              </div>
-            </div>
-
-            <h1 className="mt-5 text-[23px] font-semibold tracking-[-0.02em]">Shogo</h1>
-            <p className="mt-1.5 max-w-[17rem] text-center text-[13.5px] leading-relaxed text-muted-foreground">
-              Ask anything — code, writing, planning, or a quick question.
-            </p>
-
-            {unreachable ? (
-              <div className="mt-6 w-full rounded-2xl border border-destructive/25 bg-destructive/[0.07] p-3.5 text-left">
-                <div className="text-[13.5px] font-semibold text-destructive">
-                  {warming ? 'Waking the server…' : 'Can’t reach the server'}
-                </div>
-                <p className="mt-1 text-[12px] leading-relaxed break-words text-destructive/80">
-                  {serverError}
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void loadModels()}
-                    className="flex min-h-8 items-center gap-1.5 rounded-lg bg-destructive/15 px-2.5 text-[12px] font-medium text-destructive active:scale-95"
-                  >
-                    {warming ? (
-                      <Loader2 className="size-3 animate-spin" />
-                    ) : (
-                      <RefreshCw className="size-3" />
-                    )}
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSettingsOpen(true)}
-                    className="flex min-h-8 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12px] font-medium text-foreground active:scale-95"
-                  >
-                    <Settings2 className="size-3" /> Server settings
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="mt-7 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-                {SUGGESTIONS.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => void send(item.prompt)}
-                    disabled={streaming || loadingModels}
-                    className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-[var(--surface-1)] px-3.5 py-3 text-left text-[13px] text-foreground/90 transition hover:border-white/[0.14] hover:bg-white/[0.04] active:scale-[0.99] disabled:opacity-50"
-                  >
-                    <span className="min-w-0">{item.label}</span>
-                    <ArrowUpRight className="size-4 shrink-0 text-foreground/45" />
-                  </button>
-                ))}
-              </div>
-            )}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {tab === 'chats' ? (
+          <div className="flex-1 overflow-y-auto">
+            <ChatsScreen
+              conversations={conversations}
+              activeId={activeId}
+              onSelect={(id) => {
+                setActiveId(id)
+                setTab('home')
+              }}
+              onNew={startNewChat}
+              onDelete={deleteConversation}
+            />
+          </div>
+        ) : tab === 'alerts' ? (
+          <div className="flex-1 overflow-y-auto">
+            <AlertsScreen modelName={modelName} />
+          </div>
+        ) : tab === 'more' ? (
+          <div className="flex-1 overflow-y-auto">
+            <MoreScreen
+              modelName={modelName}
+              version={APP_VERSION}
+              onOpenChats={() => setTab('chats')}
+              onOpenModels={() => setAttachOpen(true)}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenAbout={() => setAboutOpen(true)}
+            />
           </div>
         ) : (
-          <div className="mx-auto max-w-2xl space-y-5 px-3.5 py-4">
-            {messages.map((message, index) => (
-              <MessageBubble
-                key={message.id}
-                message={message}
-                onRetry={
-                  index === messages.length - 1 && (message.error || message.notice) ? retry : undefined
-                }
-              />
-            ))}
-            {live ? (
-              <MessageBubble
-                streaming
-                message={{
-                  id: 'live',
-                  role: 'assistant',
-                  content: live.text,
-                  reasoning: live.reasoning || undefined,
-                  createdAt: Date.now(),
-                }}
-              />
+          <>
+            <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto overscroll-contain">
+              {showEmpty ? (
+                <div className="mx-auto flex min-h-full max-w-lg flex-col items-center justify-center px-5 py-8">
+                  <div className="relative">
+                    <div className="brand-gradient animate-orb absolute inset-0 -z-10 rounded-full opacity-60 blur-2xl" />
+                    <div className="brand-gradient flex size-16 items-center justify-center rounded-[22px] shadow-[0_12px_40px_-12px_rgba(124,92,255,0.9)]">
+                      <Zap className="size-8 text-white" fill="currentColor" strokeWidth={0} />
+                    </div>
+                  </div>
+
+                  <h1 className="mt-5 text-[23px] font-semibold tracking-[-0.02em]">Shogo</h1>
+                  <p className="mt-1.5 max-w-[17rem] text-center text-[13.5px] leading-relaxed text-muted-foreground">
+                    Ask anything — code, writing, planning, or attach a photo.
+                  </p>
+
+                  {unreachable ? (
+                    <div className="mt-6 w-full rounded-2xl border border-destructive/25 bg-destructive/[0.07] p-3.5 text-left">
+                      <div className="text-[13.5px] font-semibold text-destructive">
+                        {warming ? 'Waking the server…' : 'Can’t reach the server'}
+                      </div>
+                      <p className="mt-1 text-[12px] leading-relaxed break-words text-destructive/80">
+                        {serverError}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void loadModels()}
+                          className="flex min-h-8 items-center gap-1.5 rounded-lg bg-destructive/15 px-2.5 text-[12px] font-medium text-destructive active:scale-95"
+                        >
+                          {warming ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="size-3" />
+                          )}
+                          Retry
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSettingsOpen(true)}
+                          className="flex min-h-8 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12px] font-medium text-foreground active:scale-95"
+                        >
+                          <Settings2 className="size-3" /> Server settings
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-7 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                      {SUGGESTIONS.map((item) => (
+                        <button
+                          key={item.label}
+                          type="button"
+                          onClick={() => void send(item.prompt)}
+                          disabled={streaming || loadingModels}
+                          className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-[var(--surface-1)] px-3.5 py-3 text-left text-[13px] text-foreground/90 transition hover:border-white/[0.14] hover:bg-white/[0.04] active:scale-[0.99] disabled:opacity-50"
+                        >
+                          <span className="min-w-0">{item.label}</span>
+                          <ArrowUpRight className="size-4 shrink-0 text-foreground/45" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="mx-auto max-w-2xl space-y-5 px-3.5 py-4">
+                  {messages.map((message, index) => (
+                    <MessageBubble
+                      key={message.id}
+                      message={message}
+                      onRetry={
+                        index === messages.length - 1 && (message.error || message.notice)
+                          ? retry
+                          : undefined
+                      }
+                    />
+                  ))}
+                  {live ? (
+                    <MessageBubble
+                      streaming
+                      message={{
+                        id: 'live',
+                        role: 'assistant',
+                        content: live.text,
+                        reasoning: live.reasoning || undefined,
+                        createdAt: Date.now(),
+                      }}
+                    />
+                  ) : null}
+                  <div className="h-2" />
+                </div>
+              )}
+            </div>
+
+            {attachError ? (
+              <div className="mx-3 mb-1 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2">
+                <p className="min-w-0 flex-1 text-[11.5px] leading-snug break-words text-amber-400">
+                  {attachError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAttachError(null)}
+                  className="shrink-0 text-[11px] font-medium text-amber-400/80"
+                >
+                  Dismiss
+                </button>
+              </div>
             ) : null}
-            <div className="h-2" />
-          </div>
+
+            <Composer
+              streaming={streaming}
+              disabled={unreachable}
+              modelName={modelName}
+              attachments={pending}
+              onOpenAttach={() => setAttachOpen(true)}
+              onRemoveAttachment={(id) => setPending((prev) => prev.filter((a) => a.id !== id))}
+              onSend={send}
+              onStop={stop}
+            />
+          </>
         )}
       </div>
 
-      <Composer
-        streaming={streaming}
-        disabled={unreachable}
-        modelName={activeModel?.name}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onSend={(t) => void send(t)}
-        onStop={stop}
+      <BottomNav tab={tab} unread={0} onChange={setTab} />
+
+      <AttachSheet
+        open={attachOpen}
+        onOpenChange={setAttachOpen}
+        models={models}
+        selected={settings.model}
+        onSelectModel={(id) => saveAll({ ...settings, model: id })}
+        onBrowseFiles={() => onPick(fileRef)}
+        onCamera={() => onPick(cameraRef)}
+        onPhotoLibrary={() => onPick(photoRef)}
       />
 
-      <ConversationsSheet
-        open={convoOpen}
-        onOpenChange={setConvoOpen}
-        conversations={conversations}
-        activeId={activeId}
-        onSelect={setActiveId}
-        onNew={startNewChat}
-        onDelete={deleteConversation}
-      />
 
       <SettingsSheet
         open={settingsOpen}
@@ -526,6 +689,38 @@ export default function App() {
         settings={settings}
         models={models}
         onSave={saveAll}
+      />
+
+      <AboutSheet
+        open={aboutOpen}
+        onOpenChange={setAboutOpen}
+        version={APP_VERSION}
+        modelName={modelName}
+        apiBase={settings.apiBase}
+      />
+
+      <input
+        ref={fileRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => void handleFiles(e.target.files)}
+      />
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => void handleFiles(e.target.files)}
+      />
+      <input
+        ref={photoRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => void handleFiles(e.target.files)}
       />
     </div>
   )

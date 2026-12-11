@@ -61,11 +61,52 @@ export function loadConversations(): Conversation[] {
   }
 }
 
+/** Photos are the only large thing we persist, so they are what gets shed. */
+function evictImages(conversations: Conversation[], keepRecent: number): Conversation[] {
+  const keep = new Set(
+    [...conversations]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, keepRecent)
+      .map((c) => c.id),
+  )
+  return conversations.map((convo) =>
+    keep.has(convo.id)
+      ? convo
+      : {
+          ...convo,
+          messages: convo.messages.map((message) =>
+            message.attachments?.length
+              ? {
+                  ...message,
+                  attachments: message.attachments.map((file) =>
+                    file.kind === 'image' ? { ...file, data: '' } : file,
+                  ),
+                }
+              : message,
+          ),
+        },
+  )
+}
+
 export function saveConversations(conversations: Conversation[]) {
+  const trimmed = conversations.slice(0, 60)
   try {
-    localStorage.setItem(CONVOS_KEY, JSON.stringify(conversations.slice(0, 60)))
+    localStorage.setItem(CONVOS_KEY, JSON.stringify(trimmed))
+    return
   } catch {
-    /* ignore quota errors */
+    /* quota exceeded — fall through and shed photo data */
+  }
+  // Keep the text of every chat; drop only older image payloads, newest first.
+  try {
+    localStorage.setItem(CONVOS_KEY, JSON.stringify(evictImages(trimmed, 3)))
+    return
+  } catch {
+    /* still too large */
+  }
+  try {
+    localStorage.setItem(CONVOS_KEY, JSON.stringify(evictImages(trimmed, 0)))
+  } catch {
+    /* nothing more to give up — history stays in memory for this session */
   }
 }
 

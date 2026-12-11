@@ -36,22 +36,27 @@ export function SheetTrigger({ children, className, ...props }: HTMLAttributes<H
 }
 
 interface SheetContentProps extends HTMLAttributes<HTMLDivElement> {
-  side?: 'left' | 'right'
+  side?: 'left' | 'right' | 'bottom'
 }
 
 export function SheetContent({ className, children, side = 'right', ...props }: SheetContentProps) {
   const { open, setOpen } = useContext(SheetContext)
   if (!open) return null
 
-  const edge = side === 'left' ? 'left-0 border-r' : 'right-0 border-l'
+  const placement =
+    side === 'left'
+      ? 'left-0 inset-y-0 border-r w-3/4 max-w-sm'
+      : side === 'right'
+        ? 'right-0 inset-y-0 border-l w-3/4 max-w-sm'
+        : 'inset-x-0 bottom-0 w-full rounded-t-[22px] border-t'
 
   return (
     <div className="fixed inset-0 z-50">
-      <div className="fixed inset-0 bg-black/50" onClick={() => setOpen(false)} />
+      <div className="fixed inset-0 bg-black/60" onClick={() => setOpen(false)} />
       <div
         className={cn(
-          'fixed inset-y-0 z-50 flex w-3/4 max-w-sm flex-col gap-4 bg-background p-6 shadow-lg',
-          edge,
+          'fixed z-50 flex flex-col gap-4 bg-background p-5 shadow-lg',
+          placement,
           className,
         )}
         {...props}

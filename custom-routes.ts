@@ -22,13 +22,60 @@ const SYSTEM_PROMPT = `You are Shogo AI, a helpful, capable assistant running in
 You answer clearly and concisely, using markdown for structure and fenced code blocks for code.
 If you are unsure about something, say so plainly instead of guessing.`
 
-type ChatMessage = { role: 'user' | 'assistant' | 'system'; content: string }
+type ChatMessage = { role: 'user' | 'assistant' | 'system'; content: string | ContentPart[] }
+
+/** OpenAI-compatible content parts: plain text, or an inline image. */
+type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+const MAX_TEXT_CHARS = 24000
+const MAX_IMAGE_CHARS = 5_500_000 // ≈4 MB of image bytes, base64-encoded
+const MAX_IMAGES = 3
+const IMAGE_DATA_URL = /^data:image\/(png|jpe?g|webp|gif);base64,/
 
 function authHeaders(): Record<string, string> {
   return {
     'content-type': 'application/json',
     authorization: `Bearer ${AI_TOKEN}`,
   }
+}
+
+/**
+ * Accepts either a plain string or OpenAI-style content parts, so the app can
+ * attach photos to a turn. Anything unexpected is dropped rather than forwarded:
+ * the gateway rejects a malformed body with a bare 400 the user cannot act on.
+ */
+function sanitizeContent(input: unknown): string | ContentPart[] | null {
+  if (typeof input === 'string') {
+    return input.trim() ? input.slice(0, MAX_TEXT_CHARS) : null
+  }
+  if (!Array.isArray(input)) return null
+
+  const parts: ContentPart[] = []
+  let images = 0
+
+  for (const raw of input.slice(0, 10)) {
+    if (!raw || typeof raw !== 'object') continue
+    const part = raw as { type?: unknown; text?: unknown; image_url?: { url?: unknown } }
+
+    if (part.type === 'text' && typeof part.text === 'string') {
+      const text = part.text.slice(0, MAX_TEXT_CHARS)
+      if (text.trim()) parts.push({ type: 'text', text })
+      continue
+    }
+
+    if (part.type === 'image_url' && typeof part.image_url?.url === 'string') {
+      const url = part.image_url.url
+      if (!IMAGE_DATA_URL.test(url)) continue
+      if (url.length > MAX_IMAGE_CHARS) continue
+      if (images >= MAX_IMAGES) continue
+      images++
+      parts.push({ type: 'image_url', image_url: { url } })
+    }
+  }
+
+  return parts.length ? parts : null
 }
 
 /** Strip provider-specific fields, clamp sizes, and guarantee a valid shape. */
@@ -39,8 +86,9 @@ function sanitizeMessages(input: unknown): ChatMessage[] {
     if (!raw || typeof raw !== 'object') continue
     const { role, content } = raw as { role?: unknown; content?: unknown }
     if (role !== 'user' && role !== 'assistant' && role !== 'system') continue
-    if (typeof content !== 'string' || !content.trim()) continue
-    clean.push({ role, content: content.slice(0, 24000) })
+    const cleanContent = sanitizeContent(content)
+    if (!cleanContent) continue
+    clean.push({ role, content: cleanContent })
   }
   return clean
 }
@@ -53,6 +101,9 @@ app.get('/models', async (c) => {
       return c.json({ error: `AI gateway returned ${res.status}`, models: [] }, 502)
     }
     const body = (await res.json()) as { data?: Array<Record<string, unknown>> }
+    // Only models this account can actually call, and only text models: realtime
+    // voice models cannot answer a chat turn, and plan-locked ones would look
+    // selectable while failing on send.
     const models = (body.data ?? [])
       .filter((m) => m.available !== false && m.kind !== 'live')
       .map((m) => ({
@@ -60,6 +111,7 @@ app.get('/models', async (c) => {
         name: String(m.display_name ?? m.id),
         provider: String(m.owned_by ?? ''),
       }))
+      .sort((a, b) => a.name.localeCompare(b.name))
     return c.json({ models, defaultModel: DEFAULT_MODEL_ID })
   } catch (err) {
     return c.json({ error: `Could not reach the AI gateway: ${(err as Error).message}`, models: [] }, 502)
@@ -79,7 +131,10 @@ app.post('/chat', async (c) => {
   const messages = sanitizeMessages(payload.messages)
   if (!messages.length) return c.json({ error: 'At least one message is required' }, 400)
 
-  const model = typeof payload.model === 'string' && payload.model ? payload.model : DEFAULT_MODEL_ID
+  const requested = typeof payload.model === 'string' ? payload.model.trim() : ''
+  // 'auto' lets the app offer one "pick for me" entry that always resolves to a
+  // model this account can actually call.
+  const model = !requested || requested === 'auto' ? DEFAULT_MODEL_ID : requested
   const system = typeof payload.system === 'string' && payload.system.trim() ? payload.system : SYSTEM_PROMPT
 
   let upstream: Response
