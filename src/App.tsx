@@ -353,7 +353,8 @@ export default function App() {
             content: acc,
             reasoning: reasoning || undefined,
             createdAt: Date.now(),
-            notice: noticeFor(finishReason, acc, reasoning),
+            // An error is the whole story — an amber notice beside it just says
+            // the same thing twice.
             error: networkish
               ? 'Couldn’t reach the server — the request never completed. Check your connection, then try again.'
               : error.message,
