@@ -121,7 +121,7 @@ app.get('/models', async (c) => {
 app.post('/chat', async (c) => {
   if (!AI_TOKEN) return c.json({ error: 'AI gateway is not configured on this server' }, 503)
 
-  let payload: { messages?: unknown; model?: unknown; system?: unknown } = {}
+  let payload: { messages?: unknown; model?: unknown; system?: unknown; stream?: unknown } = {}
   try {
     payload = await c.req.json()
   } catch {
@@ -251,6 +251,31 @@ app.post('/chat', async (c) => {
       reader.cancel().catch(() => {})
     },
   })
+
+  // Non-streaming mode: some networks and proxies handle a long-lived SSE
+  // response badly (the client then sees a gateway error, not a reply). This
+  // path drains the same stream and answers with one plain JSON body.
+  if (payload.stream === false) {
+    const text = await new Response(stream).text()
+    let content = ''
+    let reasoning = ''
+    let finishReason = ''
+    for (const frame of text.split('\n\n')) {
+      const line = frame.split('\n').find((l) => l.startsWith('data:'))
+      if (!line) continue
+      const data = line.slice(5).trim()
+      if (!data || data === '[DONE]') continue
+      try {
+        const event = JSON.parse(data) as { type?: string; text?: string; reason?: string }
+        if (event.type === 'delta' && event.text) content += event.text
+        else if (event.type === 'reasoning' && event.text) reasoning += event.text
+        else if (event.type === 'finish' && event.reason) finishReason = event.reason
+      } catch {
+        /* ignore a partial frame */
+      }
+    }
+    return c.json({ content, reasoning, finishReason })
+  }
 
   return new Response(stream, {
     headers: {

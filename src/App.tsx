@@ -309,43 +309,31 @@ export default function App() {
       }
 
       try {
-        // A cold pod can drop the first request at the socket level, before any
-        // bytes are sent — retrying once recovers the wake-up without doubling
-        // a request the server already accepted.
-        let attempt = 0
-        for (;;) {
-          try {
-            await streamChat(
-              settings.apiBase,
-              { model: settings.model, system: settings.system },
-              turns,
-              {
-                onDelta: (chunk) => {
-                  acc += chunk
-                  schedule()
-                },
-                onReasoning: (chunk) => {
-                  reasoning += chunk
-                  schedule()
-                },
-                onFinish: (reason) => {
-                  finishReason = reason
-                },
-              },
-              controller.signal,
-            )
-            break
-          } catch (err) {
-            const networkish = isNetworkError((err as Error).message)
-            if (attempt > 0 || controller.signal.aborted || !networkish) throw err
-            attempt++
-            acc = ''
-            reasoning = ''
-            finishReason = ''
-            setLive({ text: '', reasoning: '' })
-            await sleep(1500)
-          }
-        }
+        await streamChat(
+          settings.apiBase,
+          { model: settings.model, system: settings.system },
+          turns,
+          {
+            onDelta: (chunk) => {
+              acc += chunk
+              schedule()
+            },
+            onReasoning: (chunk) => {
+              reasoning += chunk
+              schedule()
+            },
+            onFinish: (reason) => {
+              finishReason = reason
+            },
+            onReset: () => {
+              acc = ''
+              reasoning = ''
+              finishReason = ''
+              setLive({ text: '', reasoning: '' })
+            },
+          },
+          controller.signal,
+        )
         commit(convoId, {
           id: newId(),
           role: 'assistant',

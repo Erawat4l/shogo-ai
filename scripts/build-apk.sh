@@ -82,8 +82,8 @@ echo "==> compiling resources"
   -A "$WORK/assets" \
   --min-sdk-version 23 \
   --target-sdk-version 34 \
-  --version-code "${VERSION_CODE:-7}" \
-  --version-name "${VERSION_NAME:-1.2.1}" \
+  --version-code "${VERSION_CODE:-8}" \
+  --version-name "${VERSION_NAME:-1.2.2}" \
   --auto-add-overlay \
   "$WORK/res.zip"
 

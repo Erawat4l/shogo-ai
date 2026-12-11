@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " ShogoAI/1.3");
+        settings.setUserAgentString(settings.getUserAgentString() + " ShogoAI/1.4");
 
         webView.setWebViewClient(new AssetClient(this));
         webView.setWebChromeClient(new FileChooserClient());
