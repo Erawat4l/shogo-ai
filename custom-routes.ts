@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Shogo Technologies, Inc.
+/**
+ * Custom API Routes — Shogo AI chat backend.
+ *
+ * The pod carries an OpenAI-compatible AI gateway (AI_PROXY_URL + AI_PROXY_TOKEN),
+ * which is what powers chat in the app. Both routes below are used by the web
+ * client and by the bundled Android APK, so they must stay CORS-friendly:
+ * `Access-Control-Allow-Origin: *` is set globally in server.tsx.
+ */
+
+import { Hono } from 'hono'
+
+const app = new Hono()
+
+const AI_BASE = (process.env.AI_PROXY_URL || 'https://studio.shogo.ai/api/ai/v1').replace(/\/$/, '')
+const AI_TOKEN = process.env.AI_PROXY_TOKEN || ''
+
+const DEFAULT_MODEL_ID = '4fa677d1-e4a6-4ea1-88b5-e57101e810cd' // Hoshi 2.0
+
+const SYSTEM_PROMPT = `You are Shogo AI, a helpful, capable assistant running inside the user's own app.
+You answer clearly and concisely, using markdown for structure and fenced code blocks for code.
+If you are unsure about something, say so plainly instead of guessing.`
+
+type ChatMessage = { role: 'user' | 'assistant' | 'system'; content: string }
+
+function authHeaders(): Record<string, string> {
+  return {
+    'content-type': 'application/json',
+    authorization: `Bearer ${AI_TOKEN}`,
+  }
+}
+
+/** Strip provider-specific fields, clamp sizes, and guarantee a valid shape. */
+function sanitizeMessages(input: unknown): ChatMessage[] {
+  if (!Array.isArray(input)) return []
+  const clean: ChatMessage[] = []
+  for (const raw of input.slice(-40)) {
+    if (!raw || typeof raw !== 'object') continue
+    const { role, content } = raw as { role?: unknown; content?: unknown }
+    if (role !== 'user' && role !== 'assistant' && role !== 'system') continue
+    if (typeof content !== 'string' || !content.trim()) continue
+    clean.push({ role, content: content.slice(0, 24000) })
+  }
+  return clean
+}
+
+app.get('/models', async (c) => {
+  if (!AI_TOKEN) return c.json({ error: 'AI gateway is not configured on this server' }, 503)
+  try {
+    const res = await fetch(`${AI_BASE}/models`, { headers: authHeaders() })
+    if (!res.ok) {
+      return c.json({ error: `AI gateway returned ${res.status}`, models: [] }, 502)
+    }
+    const body = (await res.json()) as { data?: Array<Record<string, unknown>> }
+    const models = (body.data ?? [])
+      .filter((m) => m.available !== false && m.kind !== 'live')
+      .map((m) => ({
+        id: String(m.id),
+        name: String(m.display_name ?? m.id),
+        provider: String(m.owned_by ?? ''),
+      }))
+    return c.json({ models, defaultModel: DEFAULT_MODEL_ID })
+  } catch (err) {
+    return c.json({ error: `Could not reach the AI gateway: ${(err as Error).message}`, models: [] }, 502)
+  }
+})
+
+app.post('/chat', async (c) => {
+  if (!AI_TOKEN) return c.json({ error: 'AI gateway is not configured on this server' }, 503)
+
+  let payload: { messages?: unknown; model?: unknown; system?: unknown } = {}
+  try {
+    payload = await c.req.json()
+  } catch {
+    return c.json({ error: 'Request body must be JSON' }, 400)
+  }
+
+  const messages = sanitizeMessages(payload.messages)
+  if (!messages.length) return c.json({ error: 'At least one message is required' }, 400)
+
+  const model = typeof payload.model === 'string' && payload.model ? payload.model : DEFAULT_MODEL_ID
+  const system = typeof payload.system === 'string' && payload.system.trim() ? payload.system : SYSTEM_PROMPT
+
+  let upstream: Response
+  try {
+    upstream = await fetch(`${AI_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        model,
+        stream: true,
+        // Reasoning-heavy models spend part of the budget thinking, so ask for
+        // room for both the reasoning trace and a full answer.
+        max_tokens: 4096,
+        messages: [{ role: 'system', content: system }, ...messages],
+      }),
+    })
+  } catch (err) {
+    return c.json({ error: `Could not reach the AI gateway: ${(err as Error).message}` }, 502)
+  }
+
+  if (!upstream.ok || !upstream.body) {
+    const detail = await upstream.text().catch(() => '')
+    let reason = `AI gateway returned ${upstream.status}`
+    try {
+      const parsed = JSON.parse(detail) as { error?: { message?: string } | string }
+      const msg = typeof parsed.error === 'string' ? parsed.error : parsed.error?.message
+      if (msg) reason = msg
+    } catch {
+      if (detail) reason = detail.slice(0, 300)
+    }
+    return c.json({ error: reason }, 502)
+  }
+
+  // Normalize the provider's OpenAI SSE into our own compact event stream so the
+  // client never has to know which upstream served the reply.
+  const reader = upstream.body.getReader()
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  let buffer = ''
+  let cancelled = false
+
+  const stream = new ReadableStream<Uint8Array>({
+    // A single controlled loop rather than pull(): a pull() that resolves
+    // without enqueuing (which happens on every partial provider frame) can end
+    // the response early, cutting the reply off mid-sentence.
+    async start(controller) {
+      // SSE comment frames keep idle proxies and the server's socket timeout
+      // from closing a stream while the model is still thinking.
+      const keepAlive = setInterval(() => {
+        if (cancelled) return
+        try {
+          controller.enqueue(encoder.encode(': ping\n\n'))
+        } catch {
+          /* stream already closed */
+        }
+      }, 5000)
+
+      try {
+        while (!cancelled) {
+          const { done, value } = await reader.read()
+          if (done) break
+
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split('\n')
+          buffer = lines.pop() ?? ''
+
+          let out = ''
+          for (const line of lines) {
+            const trimmed = line.trim()
+            if (!trimmed.startsWith('data:')) continue
+            const data = trimmed.slice(5).trim()
+            if (!data || data === '[DONE]') continue
+            try {
+              const chunk = JSON.parse(data) as {
+                choices?: Array<{
+                  delta?: { content?: string | null; reasoning_content?: string | null }
+                  finish_reason?: string | null
+                }>
+              }
+              const choice = chunk.choices?.[0]
+              if (!choice) continue
+              const delta = choice.delta
+              if (delta?.reasoning_content) {
+                out += `data: ${JSON.stringify({ type: 'reasoning', text: delta.reasoning_content })}\n\n`
+              }
+              if (delta?.content) {
+                out += `data: ${JSON.stringify({ type: 'delta', text: delta.content })}\n\n`
+              }
+              if (choice.finish_reason) {
+                out += `data: ${JSON.stringify({ type: 'finish', reason: choice.finish_reason })}\n\n`
+              }
+            } catch {
+              // Ignore malformed keep-alive fragments.
+            }
+          }
+          if (out) controller.enqueue(encoder.encode(out))
+        }
+      } catch {
+        // Upstream died mid-flight — close so the client sees a clean end.
+      } finally {
+        clearInterval(keepAlive)
+        if (!cancelled) {
+          try {
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+            controller.close()
+          } catch {
+            /* stream already closed */
+          }
+        }
+      }
+    },
+    cancel() {
+      cancelled = true
+      reader.cancel().catch(() => {})
+    },
+  })
+
+  return new Response(stream, {
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    },
+  })
+})
+
+app.get('/info', (c) =>
+  c.json({
+    app: 'Shogo AI',
+    defaultModel: DEFAULT_MODEL_ID,
+    aiConfigured: Boolean(AI_TOKEN),
+  }),
+)
+
+export default app

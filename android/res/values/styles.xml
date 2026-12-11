@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/shogo_bg</item>
+        <item name="android:statusBarColor">@color/shogo_bg</item>
+        <item name="android:navigationBarColor">@color/shogo_bg</item>
+        <item name="android:colorPrimary">#7C5CF6</item>
+        <item name="android:colorAccent">#7C5CF6</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>

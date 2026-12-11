@@ -1,0 +1,52 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+.tmp
+dist-ssr
+*.local
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Android build artifacts (dist-apk/shogo-ai.apk is the shipped file)
+android/build
+android/out
+
+# Private signing key: publishing it lets anyone sign an "update" for the app.
+# CI supplies its own copy through the ANDROID_KEYSTORE_BASE64 secret.
+android/shogo-release.keystore
+
+# Shogo runtime state (logs, task output, agent reports)
+.shogo/
+
+# Agent instructions for this sandbox — not part of the published app
+AGENTS.md
+
+# Local dev database
+prisma/dev.db
+prisma/dev.db-shm
+prisma/dev.db-wal
+
+# Locally built APK; CI publishes the authoritative one as an artifact
+dist-apk/
