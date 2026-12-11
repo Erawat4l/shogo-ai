@@ -65,6 +65,9 @@ PY
 
 if [ -n "$API_BASE" ]; then
   printf "window.__SHOGO_API_BASE__ = '%s';\n" "$API_BASE" > "$WORK/assets/config.js"
+  # The native shell loads the page from this same host and serves the bundled
+  # assets for it, so /api/* calls are same-origin and never need a preflight.
+  printf "%s\n" "$API_BASE" | sed -E 's#^https?://##; s#/.*$##' > "$WORK/assets/backend.txt"
   echo "    backend baked in: $API_BASE"
 else
   echo "    WARNING: no API base given — the APK will call its own virtual origin."
@@ -79,8 +82,8 @@ echo "==> compiling resources"
   -A "$WORK/assets" \
   --min-sdk-version 23 \
   --target-sdk-version 34 \
-  --version-code "${VERSION_CODE:-6}" \
-  --version-name "${VERSION_NAME:-1.2.0}" \
+  --version-code "${VERSION_CODE:-7}" \
+  --version-name "${VERSION_NAME:-1.2.1}" \
   --auto-add-overlay \
   "$WORK/res.zip"
 

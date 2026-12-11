@@ -16,9 +16,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -33,17 +35,27 @@ import java.util.Map;
 public class MainActivity extends Activity {
 
     private static final String VIRTUAL_HOST = "app.local";
-    private static final String START_URL = "https://" + VIRTUAL_HOST + "/index.html";
+    private static final String START_PATH = "/index.html";
     private static final int BG = Color.rgb(8, 8, 10);
     private static final int FILE_CHOOSER_REQUEST = 1001;
 
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
 
+    /**
+     * The page is served from the real backend host (not a virtual one), with the
+     * bundled assets injected in place of network responses. That makes /api/*
+     * requests same-origin, so a CORS preflight can never fail the chat request —
+     * the failure mode that used to surface as a bare "Failed to fetch".
+     */
+    private String pageHost = VIRTUAL_HOST;
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        pageHost = readBackendHost();
 
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
@@ -65,13 +77,30 @@ public class MainActivity extends Activity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " ShogoAI/1.2");
+        settings.setUserAgentString(settings.getUserAgentString() + " ShogoAI/1.3");
 
         webView.setWebViewClient(new AssetClient(this));
         webView.setWebChromeClient(new FileChooserClient());
 
         setContentView(webView);
-        webView.loadUrl(START_URL);
+        webView.loadUrl("https://" + pageHost + START_PATH);
+    }
+
+    /** Reads the backend host baked in at build time, falling back to the virtual one. */
+    private String readBackendHost() {
+        try {
+            InputStream in = getAssets().open("backend.txt");
+            BufferedReader reader = new BufferedReader(new InputStreamReader(in, "utf-8"));
+            String line = reader.readLine();
+            reader.close();
+            if (line != null) {
+                String host = line.trim().replaceFirst("^https?://", "").replaceAll("/.*$", "");
+                if (!host.isEmpty()) return host;
+            }
+        } catch (IOException ignored) {
+            // Built without a backend: keep the virtual origin.
+        }
+        return VIRTUAL_HOST;
     }
 
     /**
@@ -155,18 +184,32 @@ public class MainActivity extends Activity {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
-            if (uri != null && VIRTUAL_HOST.equals(uri.getHost())) {
-                return activity.serveAsset(uri.getPath());
-            }
-            return null;
+            if (uri == null) return null;
+
+            String host = uri.getHost();
+            String path = uri.getPath();
+            if (path == null || path.isEmpty()) path = "/";
+
+            boolean ours = VIRTUAL_HOST.equals(host) || activity.pageHost.equals(host);
+            if (!ours) return null;
+
+            // /api/* must reach the real server — serving it from assets would 404,
+            // and returning null here keeps the call same-origin.
+            if (path.startsWith("/api/")) return null;
+
+            return activity.serveAsset(path);
         }
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
-            if (uri != null && !VIRTUAL_HOST.equals(uri.getHost())) {
-                activity.openExternal(uri);
-                return true;
+            if (uri != null) {
+                String host = uri.getHost();
+                boolean ours = VIRTUAL_HOST.equals(host) || activity.pageHost.equals(host);
+                if (!ours) {
+                    activity.openExternal(uri);
+                    return true;
+                }
             }
             return false;
         }

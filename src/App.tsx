@@ -208,6 +208,9 @@ export default function App() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
     if (!location.protocol.startsWith('http')) return
+    // Inside the APK the assets are already local, and a cache layer on top of a
+    // same-origin API is one more thing that can serve a stale or blocked reply.
+    if (navigator.userAgent.indexOf('ShogoAI/') !== -1) return
     navigator.serviceWorker.register('./sw.js').catch(() => {
       /* offline shell is a bonus, not a requirement */
     })
@@ -306,25 +309,43 @@ export default function App() {
       }
 
       try {
-        await streamChat(
-          settings.apiBase,
-          { model: settings.model, system: settings.system },
-          turns,
-          {
-            onDelta: (chunk) => {
-              acc += chunk
-              schedule()
-            },
-            onReasoning: (chunk) => {
-              reasoning += chunk
-              schedule()
-            },
-            onFinish: (reason) => {
-              finishReason = reason
-            },
-          },
-          controller.signal,
-        )
+        // A cold pod can drop the first request at the socket level, before any
+        // bytes are sent — retrying once recovers the wake-up without doubling
+        // a request the server already accepted.
+        let attempt = 0
+        for (;;) {
+          try {
+            await streamChat(
+              settings.apiBase,
+              { model: settings.model, system: settings.system },
+              turns,
+              {
+                onDelta: (chunk) => {
+                  acc += chunk
+                  schedule()
+                },
+                onReasoning: (chunk) => {
+                  reasoning += chunk
+                  schedule()
+                },
+                onFinish: (reason) => {
+                  finishReason = reason
+                },
+              },
+              controller.signal,
+            )
+            break
+          } catch (err) {
+            const networkish = isNetworkError((err as Error).message)
+            if (attempt > 0 || controller.signal.aborted || !networkish) throw err
+            attempt++
+            acc = ''
+            reasoning = ''
+            finishReason = ''
+            setLive({ text: '', reasoning: '' })
+            await sleep(1500)
+          }
+        }
         commit(convoId, {
           id: newId(),
           role: 'assistant',
@@ -337,6 +358,7 @@ export default function App() {
         const error = err as Error
         const stopped = controller.signal.aborted
         if (!stopped) {
+          const networkish = isNetworkError(error.message)
           commit(convoId, {
             id: newId(),
             role: 'assistant',
@@ -344,10 +366,12 @@ export default function App() {
             reasoning: reasoning || undefined,
             createdAt: Date.now(),
             notice: noticeFor(finishReason, acc, reasoning),
-            error: error.message,
+            error: networkish
+              ? 'Couldn’t reach the server — the request never completed. Check your connection, then try again.'
+              : error.message,
           })
-          if (isNetworkError(error.message)) {
-            setServerError(error.message)
+          if (networkish) {
+            setServerError(`${error.message} · ${settings.apiBase || location.origin}`)
             void loadModels()
           }
         }
