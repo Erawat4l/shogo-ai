@@ -36,7 +36,7 @@ export function ConversationsSheet({
 }: Props) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="left" className="flex w-[86%] max-w-sm flex-col p-0">
+      <SheetContent side="left" className="flex w-full flex-col p-0 sm:max-w-sm">
         <SheetHeader className="border-b border-border px-4 py-3">
           <SheetTitle className="text-left text-base">Chats</SheetTitle>
         </SheetHeader>

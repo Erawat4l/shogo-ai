@@ -42,7 +42,7 @@ export function SettingsSheet({ open, onOpenChange, settings, models, onSave }: 
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-[92%] max-w-md flex-col p-0">
+      <SheetContent side="right" className="flex w-full flex-col p-0 sm:max-w-md">
         <SheetHeader className="border-b border-border px-4 py-3">
           <SheetTitle className="text-left text-base">Settings</SheetTitle>
         </SheetHeader>
@@ -72,7 +72,7 @@ export function SettingsSheet({ open, onOpenChange, settings, models, onSave }: 
             <Textarea
               id="system"
               value={draft.system}
-              rows={4}
+              rows={5}
               onChange={(e) => setDraft({ ...draft, system: e.target.value })}
               className="text-[13px]"
             />
