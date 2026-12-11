@@ -42,7 +42,7 @@ export function SettingsSheet({ open, onOpenChange, settings, models, onSave }: 
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-full flex-col p-0 sm:max-w-md">
+      <SheetContent side="right" className="flex w-full max-w-full flex-col p-0 sm:max-w-md">
         <SheetHeader className="border-b border-border px-4 py-3">
           <SheetTitle className="text-left text-base">Settings</SheetTitle>
         </SheetHeader>
