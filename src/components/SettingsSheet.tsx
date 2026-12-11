@@ -115,25 +115,7 @@ export function SettingsSheet({ open, onOpenChange, settings, models, onSave }: 
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <Label>Appearance</Label>
-            <div className="flex gap-2">
-              {(['dark', 'light'] as const).map((theme) => (
-                <Button
-                  key={theme}
-                  type="button"
-                  size="sm"
-                  variant={draft.theme === theme ? 'default' : 'outline'}
-                  onClick={() => setDraft({ ...draft, theme })}
-                  className="flex-1 capitalize"
-                >
-                  {theme}
-                </Button>
-              ))}
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border bg-muted/40 p-3 text-[11.5px] leading-relaxed text-muted-foreground">
+          <div className="rounded-lg border border-border bg-white/[0.03] p-3 text-[11.5px] leading-relaxed text-muted-foreground">
             <div className="font-medium text-foreground">Shogo AI · Android</div>
             Chats are stored on this device only. The server never keeps your history.
           </div>
